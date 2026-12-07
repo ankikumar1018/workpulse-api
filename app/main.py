@@ -14,7 +14,7 @@ from app.schemas import SuccessEnvelope
 from app.schemas.common import HealthStatus
 from core.config import settings
 from core.database import close_db, init_db
-
+import ngrok_fastapi
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
@@ -34,6 +34,12 @@ def create_app() -> FastAPI:
         redoc_url="/redoc",
         openapi_url="/openapi.json",
         lifespan=lifespan,
+    )
+
+    # ngrok integration for local development
+    ngrok_fastapi.attach(
+        app,
+        ngrok_fastapi.Config(port=8000),
     )
 
     # CORS middleware

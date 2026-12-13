@@ -28,7 +28,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="success",
         help="Local mock response scenario",
     )
-    parser.add_argument("--recipient", help="Opted-in recipient in E.164 format, including +")
+    parser.add_argument(
+        "--recipient",
+        action="append",
+        required=False,
+        help="Opted-in recipient in E.164 format, including +",
+    )
     parser.add_argument("--confirm-opt-in", action="store_true", help="Confirm recipient consent")
     parser.add_argument(
         "--template", default="hello_world", help="Exact approved Meta template name"
@@ -63,13 +68,20 @@ async def send_template(args: argparse.Namespace) -> str:
             api_version=settings.WHATSAPP_API_VERSION,
             client=client,
         )
-        result = await provider.send_template(
-            recipient_phone_number=args.recipient or "+15551234567",
-            template_name=args.template,
-            language=args.language,
-            body_parameters=args.parameter,
-        )
-    return result.provider_message_id
+        results = []
+
+        for recipient in args.recipient or ["+15551234567"]:
+            result = await provider.send_template(
+                recipient_phone_number=recipient,
+                template_name=args.template,
+                language=args.language,
+                body_parameters=args.parameter,
+            )
+
+            results.append((recipient, result.provider_message_id))
+            print(f"Message accepted for {recipient}: {result.provider_message_id}")
+
+        return results
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -78,10 +90,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.local and args.scenario != "success":
         parser.error("--scenario requires --local")
     if args.send:
-        if not args.recipient or not re.fullmatch(r"\+[1-9][0-9]{7,14}", args.recipient):
-            parser.error("--send requires --recipient in E.164 format")
+        if not args.recipient:
+            parser.error("--send requires at least one --recipient")
+
+        invalid_recipients = [
+            recipient
+            for recipient in args.recipient
+            if not re.fullmatch(r"\+[1-9][0-9]{7,14}", recipient)
+        ]
+
+        if invalid_recipients:
+            parser.error(
+                f"Invalid recipient(s): {', '.join(invalid_recipients)}. " "Use E.164 format."
+            )
+
         if not args.confirm_opt_in:
             parser.error("--send requires --confirm-opt-in")
+
     if args.local:
         print("LOCAL SIMULATION: no Meta credentials, external network calls or real messages.")
         try:
@@ -112,11 +137,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
     try:
-        provider_message_id = asyncio.run(send_template(args))
+        results = asyncio.run(send_template(args))
     except MessageProviderError as error:
         print(f"Send failed [{error.error_code}]: {error}")
         return 1
-    print(f"Meta accepted one message: {provider_message_id}")
+
+    print(f"Meta accepted {len(results)} message(s).")
+    for recipient, message_id in results:
+        print(f"  {recipient}: {message_id}")
     print(
         "Acceptance is not delivery. Confirm receipt and webhook events; this smoke message is not stored in admin history."
     )

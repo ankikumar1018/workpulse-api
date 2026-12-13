@@ -100,8 +100,16 @@ class WhatsAppCloudProvider:
             }
         )
         if response.is_error:
+            try:
+                error_data = response.json().get("error", {})
+            except (ValueError, AttributeError):
+                error_data = {}
+            meta_code = error_data.get("code", "UNKNOWN")
+            meta_subcode = error_data.get("error_subcode")
+            meta_message = error_data.get("message", "No error details returned.")
             raise MessageProviderError(
-                f"WhatsApp Cloud API rejected the template with status {response.status_code}.",
+                f"WhatsApp Cloud API rejected the template: "
+                f"code={meta_code}, subcode={meta_subcode}, message={meta_message}",
                 error_code=f"WHATSAPP_HTTP_{response.status_code}",
                 retryable=response.status_code == 429 or response.status_code >= 500,
             )

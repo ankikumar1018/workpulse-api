@@ -1,3 +1,4 @@
+
 """Schedule response schema."""
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ class ScheduleResponse(BaseModel):
     project_id: UUID
     department_id: UUID
     template_id: UUID
+    work_item_ids: list[UUID] = []
     timezone: str
     window_start_local: time
     window_end_local: time

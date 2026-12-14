@@ -431,6 +431,38 @@ class Schedule(TimestampMixin, Base):
     next_run_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ScheduleWorkItem(Base):
+    """Work items selected for a recurring schedule."""
+
+    __tablename__ = "schedule_work_items"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "schedule_id"],
+            ["schedules.organization_id", "schedules.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "work_item_id"],
+            ["work_items.organization_id", "work_items.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "schedule_id",
+            "work_item_id",
+            name="uq_schedule_work_items_org_schedule_work_item",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    schedule_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    work_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+
 class Message(TimestampMixin, Base):
     """Outbound message and latest delivery state."""
 

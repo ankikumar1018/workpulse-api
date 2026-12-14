@@ -1,3 +1,4 @@
+
 """Schedule configuration and lifecycle business logic."""
 
 from __future__ import annotations
@@ -7,10 +8,19 @@ from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import delete, select
+
 from app.api.errors import NotFoundError, UnprocessableEntityError
 from app.domain.enums import AuditAction, EntityStatus, ScheduleStatus
 from app.domain.scheduling import calculate_next_execution_at_utc
-from app.infrastructure.db.models import Department, Project, Schedule, Template
+from app.infrastructure.db.models import (
+    Department,
+    Project,
+    Schedule,
+    ScheduleWorkItem,
+    Template,
+    WorkItem,
+)
 from app.repositories.audit import AuditRepository
 from app.repositories.schedule import ScheduleRepository
 
@@ -56,6 +66,64 @@ class ScheduleService:
             raise UnprocessableEntityError("Archived templates cannot be scheduled")
         return project, department, template
 
+    async def _validate_work_items(
+        self,
+        *,
+        work_item_ids: list[UUID],
+        organization_id: UUID,
+        project_id: UUID,
+        department_id: UUID,
+    ) -> list[WorkItem]:
+        if len(work_item_ids) != len(set(work_item_ids)):
+            raise UnprocessableEntityError("Duplicate work item IDs are not allowed")
+
+        if not work_item_ids:
+            return []
+
+        result = await self.repository.session.execute(
+            select(WorkItem).where(
+                WorkItem.id.in_(work_item_ids),
+                WorkItem.organization_id == organization_id,
+                WorkItem.project_id == project_id,
+                WorkItem.department_id == department_id,
+            )
+        )
+        work_items = list(result.scalars().all())
+
+        if len(work_items) != len(work_item_ids):
+            raise UnprocessableEntityError(
+                "All selected work items must belong to the selected project and department"
+            )
+
+        return work_items
+
+    async def _replace_schedule_work_items(
+        self,
+        *,
+        schedule_id: UUID,
+        organization_id: UUID,
+        work_item_ids: list[UUID],
+    ) -> None:
+        session = self.repository.session
+
+        await session.execute(
+            delete(ScheduleWorkItem).where(
+                ScheduleWorkItem.schedule_id == schedule_id,
+                ScheduleWorkItem.organization_id == organization_id,
+            )
+        )
+
+        session.add_all(
+            [
+                ScheduleWorkItem(
+                    organization_id=organization_id,
+                    schedule_id=schedule_id,
+                    work_item_id=work_item_id,
+                )
+                for work_item_id in work_item_ids
+            ]
+        )
+
     @staticmethod
     def _validate_configuration(
         *,
@@ -81,6 +149,7 @@ class ScheduleService:
         project_id: UUID,
         department_id: UUID,
         template_id: UUID,
+        work_item_ids: list[UUID],
         timezone: str,
         window_start_local: time,
         window_end_local: time,
@@ -98,25 +167,52 @@ class ScheduleService:
             template_id=template_id,
             organization_id=organization_id,
         )
-        schedule = await self.repository.create(
-            {
-                "organization_id": organization_id,
-                "project_id": project_id,
-                "department_id": department_id,
-                "template_id": template_id,
-                "timezone": timezone,
-                "window_start_local": window_start_local,
-                "window_end_local": window_end_local,
-                "interval_seconds": interval_seconds,
-                "status": ScheduleStatus.PAUSED,
-            }
+        await self._validate_work_items(
+            work_item_ids=work_item_ids,
+            organization_id=organization_id,
+            project_id=project_id,
+            department_id=department_id,
         )
+
+        session = self.repository.session
+        schedule = Schedule(
+            organization_id=organization_id,
+            project_id=project_id,
+            department_id=department_id,
+            template_id=template_id,
+            timezone=timezone,
+            window_start_local=window_start_local,
+            window_end_local=window_end_local,
+            interval_seconds=interval_seconds,
+            status=ScheduleStatus.PAUSED,
+        )
+
+        try:
+            session.add(schedule)
+            await session.flush()
+
+            await self._replace_schedule_work_items(
+                schedule_id=schedule.id,
+                organization_id=organization_id,
+                work_item_ids=work_item_ids,
+            )
+
+            await session.commit()
+            await session.refresh(schedule)
+        except Exception:
+            await session.rollback()
+            raise
+
         await self._audit(
             organization_id=organization_id,
             actor_user_id=actor_user_id,
             action=AuditAction.CREATE,
             schedule=schedule,
-            metadata={"project_id": str(project_id), "template_id": str(template_id)},
+            metadata={
+                "project_id": str(project_id),
+                "template_id": str(template_id),
+                "work_item_ids": [str(work_item_id) for work_item_id in work_item_ids],
+            },
         )
         return schedule
 
@@ -162,6 +258,10 @@ class ScheduleService:
             raise UnprocessableEntityError("Pause a schedule before changing its configuration")
         if any(value is None for value in update_data.values()):
             raise UnprocessableEntityError("Schedule configuration values cannot be null")
+
+        update_data = dict(update_data)
+        work_item_ids = update_data.pop("work_item_ids", None)
+
         values = {
             "timezone": update_data.get("timezone", schedule.timezone),
             "window_start_local": update_data.get(
@@ -171,6 +271,7 @@ class ScheduleService:
             "interval_seconds": update_data.get("interval_seconds", schedule.interval_seconds),
         }
         self._validate_configuration(**values)
+
         scope = {
             "project_id": schedule.project_id,
             "department_id": update_data.get("department_id", schedule.department_id),
@@ -178,17 +279,49 @@ class ScheduleService:
             "organization_id": organization_id,
         }
         await self._validate_scope(**scope)
-        updated = await self.repository.update(schedule_id, update_data)
-        if updated is None:
-            raise NotFoundError(f"Schedule '{schedule_id}' not found")
+
+        if work_item_ids is not None:
+            await self._validate_work_items(
+                work_item_ids=work_item_ids,
+                organization_id=organization_id,
+                project_id=schedule.project_id,
+                department_id=scope["department_id"],
+            )
+
+        session = self.repository.session
+
+        try:
+            for key, value in update_data.items():
+                setattr(schedule, key, value)
+
+            if work_item_ids is not None:
+                await self._replace_schedule_work_items(
+                    schedule_id=schedule.id,
+                    organization_id=organization_id,
+                    work_item_ids=work_item_ids,
+                )
+
+            await session.commit()
+            await session.refresh(schedule)
+        except Exception:
+            await session.rollback()
+            raise
+
         await self._audit(
             organization_id=organization_id,
             actor_user_id=actor_user_id,
             action=AuditAction.UPDATE,
-            schedule=updated,
-            metadata=dict(update_data),
+            schedule=schedule,
+            metadata={
+                **update_data,
+                **(
+                    {"work_item_ids": [str(item_id) for item_id in work_item_ids]}
+                    if work_item_ids is not None
+                    else {}
+                ),
+            },
         )
-        return updated
+        return schedule
 
     async def set_schedule_status(
         self,

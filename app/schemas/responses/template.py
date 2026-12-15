@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 from app.schemas.common import to_camel
+from app.schemas.requests.template import TemplateVariableConfig
 
 
 class TemplateResponse(BaseModel):
@@ -19,7 +20,7 @@ class TemplateResponse(BaseModel):
     name: str
     channel: str
     body: str
-    variable_schema: dict[str, str]
+    variable_schema: dict[str, TemplateVariableConfig]
     provider_template_name: str | None
     provider_template_language: str | None
     status: str

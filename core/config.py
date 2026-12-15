@@ -16,7 +16,11 @@ class Settings(BaseSettings):
     manual `os.getenv()` calls are needed here.
     """
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=True)
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        case_sensitive=True,
+        extra="ignore",
+    )
 
     # App settings
     APP_NAME: str = "WorkPulse API"

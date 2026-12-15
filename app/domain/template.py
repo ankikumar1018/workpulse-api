@@ -44,6 +44,17 @@ class TemplateRenderContext:
         values.update({name: value for name, value in optional_values.items() if value is not None})
         return values
 
+    def source_values(self) -> dict[str, object]:
+        """Return values addressable by configured dynamic variable sources."""
+        return {
+            "worker.full_name": self.primary_contact_name,
+            "project.name": self.project_name,
+            "department.name": self.department_name,
+            "work_item.title": self.work_item_title,
+            "work_item.priority": self.priority,
+            "work_item.status": self.work_status,
+            "work_item.due_at": self.due_date.isoformat() if self.due_date else None,
+        }
 
 @dataclass(frozen=True)
 class TemplateDefinition:
@@ -52,7 +63,7 @@ class TemplateDefinition:
     organization_id: UUID
     name: str
     body: str
-    variable_schema: dict[str, str]
+    variable_schema: dict[str, object]
 
     def __post_init__(self) -> None:
         placeholders = set(_PLACEHOLDER_PATTERN.findall(self.body))
@@ -81,14 +92,47 @@ class TemplateDefinition:
             self.body,
         )
 
+    def resolve_values(self, context: TemplateRenderContext) -> dict[str, object]:
+        """Resolve each declared variable from its dynamic source or custom value."""
+        source_values = context.source_values()
+        resolved: dict[str, object] = {}
+
+        for name in self.placeholders:
+            config = self.variable_schema.get(name)
+
+            if not isinstance(config, dict):
+                raise InvalidTemplateError(
+                    f"Invalid configuration for template variable: {name}"
+                )
+
+            mode = config.get("mode", "dynamic")
+
+            if mode == "custom":
+                value = config.get("custom_value")
+            elif mode == "dynamic":
+                source = config.get("source")
+                value = source_values.get(source) if isinstance(source, str) else None
+            else:
+                raise InvalidTemplateError(
+                    f"Invalid mode for template variable: {name}"
+                )
+
+            if value is None:
+                raise InvalidTemplateError(
+                    f"Unable to resolve template variable: {name}"
+                )
+
+            resolved[name] = value
+
+        return resolved
+
     def render_context(self, context: TemplateRenderContext) -> str:
-        """Render against the explicit current project and work-item context."""
-        return self.render(context.values())
+        """Render using each variable's configured value."""
+        return self.render(self.resolve_values(context))
 
     def body_parameters(self, context: TemplateRenderContext) -> tuple[str, ...]:
-        """Resolve unique positional parameters in first-placeholder order."""
-        values = context.values()
-        self.render(values)
+        """Resolve positional parameters in first-placeholder order."""
+        values = self.resolve_values(context)
         names = dict.fromkeys(_PLACEHOLDER_PATTERN.findall(self.body))
         return tuple(str(values[name]) for name in names)
 

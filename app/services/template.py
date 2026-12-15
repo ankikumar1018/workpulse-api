@@ -11,6 +11,7 @@ from app.domain.template import InvalidTemplateError, TemplateDefinition, Templa
 from app.infrastructure.db.models import Project, Template
 from app.repositories.audit import AuditRepository
 from app.repositories.template import TemplateRepository
+from app.schemas.requests.template import TemplateVariableConfig
 
 
 class TemplateService:
@@ -32,7 +33,7 @@ class TemplateService:
 
     @staticmethod
     def _validate_definition(
-        *, organization_id: UUID, name: str, body: str, variable_schema: dict[str, str]
+        *, organization_id: UUID, name: str, body: str, variable_schema: dict[str, object]
     ) -> None:
         try:
             TemplateDefinition(organization_id, name, body, variable_schema)
@@ -48,18 +49,23 @@ class TemplateService:
         name: str,
         channel: Channel,
         body: str,
-        variable_schema: dict[str, str],
+        variable_schema: dict[str, TemplateVariableConfig],
         provider_template_name: str | None = None,
         provider_template_language: str | None = None,
     ) -> Template:
         project = await self._get_project(project_id=project_id, organization_id=organization_id)
         if project.status == EntityStatus.ARCHIVED:
             raise UnprocessableEntityError("Archived projects cannot contain new templates")
+
+        serialized_variable_schema = {
+            name: config.model_dump(mode="json")
+            for name, config in variable_schema.items()
+        }
         self._validate_definition(
             organization_id=organization_id,
             name=name,
             body=body,
-            variable_schema=variable_schema,
+            variable_schema=serialized_variable_schema,
         )
         if await self.repository.find_by_name(project_id=project_id, name=name, channel=channel):
             raise ConflictError("A template with this name and channel already exists")
@@ -67,6 +73,7 @@ class TemplateService:
             raise UnprocessableEntityError(
                 "Provider template name and language must be configured together"
             )
+        
         template = await self.repository.create(
             {
                 "organization_id": organization_id,
@@ -74,7 +81,7 @@ class TemplateService:
                 "name": name,
                 "channel": channel,
                 "body": body,
-                "variable_schema_json": variable_schema,
+                "variable_schema_json": serialized_variable_schema,
                 "provider_template_name": provider_template_name,
                 "provider_template_language": provider_template_language,
             }
@@ -175,6 +182,17 @@ class TemplateService:
             raise UnprocessableEntityError(
                 "Provider template name and language must be configured together"
             )
+
+        if "variable_schema" in update_data:
+            variable_schema = update_data.pop("variable_schema")
+            update_data["variable_schema_json"] = {
+                name: (
+                    config.model_dump(mode="json")
+                    if isinstance(config, TemplateVariableConfig)
+                    else config
+                )
+                for name, config in variable_schema.items()
+            }
         self._validate_definition(
             organization_id=organization_id,
             name=name,

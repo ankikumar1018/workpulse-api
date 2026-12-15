@@ -118,7 +118,7 @@ async def update_template(
     if "channel" in update_data:
         update_data["channel"] = Channel(update_data["channel"])
     if "variable_schema" in update_data:
-        update_data["variable_schema_json"] = update_data.pop("variable_schema")
+        update_data["variable_schema"] = request.variable_schema
     template = await controller.update_template(
         template_id=template_id,
         organization_id=current_user.organization_id,

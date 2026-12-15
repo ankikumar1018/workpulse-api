@@ -83,25 +83,27 @@ async def receive_webhook(
     payload: dict[str, Any] = await request.json()
     
     print(
-    "WHATSAPP DELIVERY STATUS:",
-    [
-        {
-            "status": event.get("status"),
-            "timestamp": event.get("timestamp"),
-            "errors": [
-                {
-                    "code": error.get("code"),
-                    "title": error.get("title"),
-                    "message": error.get("message"),
-                }
-                for error in event.get("errors", [])
-            ],
-        }
-        for entry in payload.get("entry", [])
-        for change in entry.get("changes", [])
-        for event in change.get("value", {}).get("statuses", [])
-    ],
-    flush=True,
+        "WHATSAPP DELIVERY STATUS:",
+        [
+            {
+                "message_id": event.get("id"),
+                "recipient_id": event.get("recipient_id"),
+                "status": event.get("status"),
+                "timestamp": event.get("timestamp"),
+                "errors": [
+                    {
+                        "code": error.get("code"),
+                        "title": error.get("title"),
+                        "message": error.get("message"),
+                    }
+                    for error in event.get("errors", [])
+                ],
+            }
+            for entry in payload.get("entry", [])
+            for change in entry.get("changes", [])
+            for event in change.get("value", {}).get("statuses", [])
+        ],
+        flush=True,
     )
     # TEMPORARY DIAGNOSTICS: inspect event types without logging message contents.
     for entry in payload.get("entry", []):

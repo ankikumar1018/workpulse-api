@@ -463,6 +463,38 @@ class ScheduleWorkItem(Base):
     schedule_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     work_item_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
 
+class ScheduleWorker(Base):
+    """Workers selected for a recurring schedule."""
+
+    __tablename__ = "schedule_workers"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["organization_id", "schedule_id"],
+            ["schedules.organization_id", "schedules.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["organization_id", "worker_id"],
+            ["workers.organization_id", "workers.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint(
+            "organization_id",
+            "schedule_id",
+            "worker_id",
+            name="uq_schedule_workers_org_schedule_worker",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=new_uuid)
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    schedule_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    worker_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+
 class Message(TimestampMixin, Base):
     """Outbound message and latest delivery state."""
 

@@ -15,6 +15,10 @@ from app.schemas.common import HealthStatus
 from core.config import settings
 from core.database import close_db, init_db
 import ngrok_fastapi
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
+from app.workers.schedule_runner import run_scheduler
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
@@ -23,9 +27,18 @@ def create_app() -> FastAPI:
     async def lifespan(_: FastAPI):
         settings.validate_security_settings()
         await init_db()
-        yield
-        await close_db()
 
+        scheduler_task = asyncio.create_task(run_scheduler())
+
+        try:
+            yield
+        finally:
+            scheduler_task.cancel()
+
+            with suppress(asyncio.CancelledError):
+                await scheduler_task
+
+            await close_db()
     app = FastAPI(
         title=settings.APP_NAME,
         description="Workforce communication automation platform",

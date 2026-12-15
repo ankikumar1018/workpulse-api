@@ -77,6 +77,7 @@ class MessageService:
             schedule_id=schedule_id,
             template_id=template_id,
             worker_id=worker_id,
+            work_item_id=work_item_id,
             execution_at=execution_at,
         )
         return await self.repository.create_idempotent(

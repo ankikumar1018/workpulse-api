@@ -17,8 +17,10 @@ from app.infrastructure.db.models import (
     Department,
     Project,
     Schedule,
+    ScheduleWorker,
     ScheduleWorkItem,
     Template,
+    Worker,
     WorkItem,
 )
 from app.repositories.audit import AuditRepository
@@ -97,6 +99,35 @@ class ScheduleService:
 
         return work_items
 
+    async def _validate_workers(
+        self,
+        *,
+        worker_ids: list[UUID],
+        organization_id: UUID,
+    ) -> list[Worker]:
+        """Validate selected workers belong to the organization."""
+
+        if len(worker_ids) != len(set(worker_ids)):
+            raise UnprocessableEntityError("Duplicate worker IDs are not allowed")
+
+        if not worker_ids:
+            return []
+
+        result = await self.repository.session.execute(
+            select(Worker).where(
+                Worker.id.in_(worker_ids),
+                Worker.organization_id == organization_id,
+            )
+        )
+        workers = list(result.scalars().all())
+
+        if len(workers) != len(worker_ids):
+            raise UnprocessableEntityError(
+                "All selected workers must belong to the current organization"
+            )
+
+        return workers
+
     async def _replace_schedule_work_items(
         self,
         *,
@@ -124,6 +155,49 @@ class ScheduleService:
             ]
         )
 
+    async def _replace_schedule_workers(
+        self,
+        *,
+        schedule_id: UUID,
+        organization_id: UUID,
+        worker_ids: list[UUID],
+    ) -> None:
+        """Replace workers selected for a schedule."""
+
+        session = self.repository.session
+
+        await session.execute(
+            delete(ScheduleWorker).where(
+                ScheduleWorker.schedule_id == schedule_id,
+                ScheduleWorker.organization_id == organization_id,
+            )
+        )
+
+        session.add_all(
+            [
+                ScheduleWorker(
+                    organization_id=organization_id,
+                    schedule_id=schedule_id,
+                    worker_id=worker_id,
+                )
+                for worker_id in worker_ids
+            ]
+        )
+
+    async def _get_schedule_worker_ids(
+        self,
+        *,
+        schedule_id: UUID,
+        organization_id: UUID,
+    ) -> list[UUID]:
+        result = await self.repository.session.execute(
+            select(ScheduleWorker.worker_id).where(
+                ScheduleWorker.schedule_id == schedule_id,
+                ScheduleWorker.organization_id == organization_id,
+            )
+        )
+        return list(result.scalars().all())
+
     @staticmethod
     def _validate_configuration(
         *,
@@ -150,6 +224,7 @@ class ScheduleService:
         department_id: UUID,
         template_id: UUID,
         work_item_ids: list[UUID],
+        worker_ids: list[UUID],
         timezone: str,
         window_start_local: time,
         window_end_local: time,
@@ -172,6 +247,10 @@ class ScheduleService:
             organization_id=organization_id,
             project_id=project_id,
             department_id=department_id,
+        )
+        await self._validate_workers(
+            worker_ids=worker_ids,
+            organization_id=organization_id,
         )
 
         session = self.repository.session
@@ -196,6 +275,11 @@ class ScheduleService:
                 organization_id=organization_id,
                 work_item_ids=work_item_ids,
             )
+            await self._replace_schedule_workers(
+                schedule_id=schedule.id,
+                organization_id=organization_id,
+                worker_ids=worker_ids,
+            )
 
             await session.commit()
             await session.refresh(schedule)
@@ -212,6 +296,7 @@ class ScheduleService:
                 "project_id": str(project_id),
                 "template_id": str(template_id),
                 "work_item_ids": [str(work_item_id) for work_item_id in work_item_ids],
+                "worker_ids": [str(worker_id) for worker_id in worker_ids],
             },
         )
         return schedule
@@ -253,7 +338,10 @@ class ScheduleService:
         actor_user_id: UUID,
         update_data: dict[str, Any],
     ) -> Schedule:
-        schedule = await self.get_schedule(schedule_id=schedule_id, organization_id=organization_id)
+        schedule = await self.get_schedule(
+            schedule_id=schedule_id,
+            organization_id=organization_id,
+        )
         if schedule.status == ScheduleStatus.ACTIVE:
             raise UnprocessableEntityError("Pause a schedule before changing its configuration")
         if any(value is None for value in update_data.values()):
@@ -261,6 +349,7 @@ class ScheduleService:
 
         update_data = dict(update_data)
         work_item_ids = update_data.pop("work_item_ids", None)
+        worker_ids = update_data.pop("worker_ids", None)
 
         values = {
             "timezone": update_data.get("timezone", schedule.timezone),
@@ -288,6 +377,12 @@ class ScheduleService:
                 department_id=scope["department_id"],
             )
 
+        if worker_ids is not None:
+            await self._validate_workers(
+                worker_ids=worker_ids,
+                organization_id=organization_id,
+            )
+
         session = self.repository.session
 
         try:
@@ -299,6 +394,13 @@ class ScheduleService:
                     schedule_id=schedule.id,
                     organization_id=organization_id,
                     work_item_ids=work_item_ids,
+                )
+
+            if worker_ids is not None:
+                await self._replace_schedule_workers(
+                    schedule_id=schedule.id,
+                    organization_id=organization_id,
+                    worker_ids=worker_ids,
                 )
 
             await session.commit()
@@ -319,6 +421,11 @@ class ScheduleService:
                     if work_item_ids is not None
                     else {}
                 ),
+                **(
+                    {"worker_ids": [str(worker_id) for worker_id in worker_ids]}
+                    if worker_ids is not None
+                    else {}
+                ),
             },
         )
         return schedule
@@ -331,12 +438,23 @@ class ScheduleService:
         actor_user_id: UUID,
         status: ScheduleStatus,
     ) -> Schedule:
-        schedule = await self.get_schedule(schedule_id=schedule_id, organization_id=organization_id)
+        schedule = await self.get_schedule(
+            schedule_id=schedule_id,
+            organization_id=organization_id,
+        )
         if status == ScheduleStatus.ACTIVE:
             await self._validate_scope(
                 project_id=schedule.project_id,
                 department_id=schedule.department_id,
                 template_id=schedule.template_id,
+                organization_id=organization_id,
+            )
+            worker_ids = await self._get_schedule_worker_ids(
+                schedule_id=schedule.id,
+                organization_id=organization_id,
+            )
+            await self._validate_workers(
+                worker_ids=worker_ids,
                 organization_id=organization_id,
             )
             schedule.next_run_at_utc = calculate_next_execution_at_utc(

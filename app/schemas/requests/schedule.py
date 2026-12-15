@@ -1,3 +1,4 @@
+
 """Schedule configuration request schemas."""
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ class ScheduleCreateRequest(BaseModel):
     department_id: UUID
     template_id: UUID
     work_item_ids: list[UUID] = Field(default_factory=list)
+    worker_ids: list[UUID] = Field(default_factory=list)
     timezone: str = Field(min_length=1, max_length=64)
     window_start_local: time
     window_end_local: time
@@ -30,6 +32,7 @@ class ScheduleUpdateRequest(BaseModel):
     department_id: UUID | None = None
     template_id: UUID | None = None
     work_item_ids: list[UUID] | None = None
+    worker_ids: list[UUID] | None = None
     timezone: str | None = Field(None, min_length=1, max_length=64)
     window_start_local: time | None = None
     window_end_local: time | None = None

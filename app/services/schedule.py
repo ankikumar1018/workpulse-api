@@ -2,12 +2,14 @@
 """Schedule configuration and lifecycle business logic."""
 
 from __future__ import annotations
+from fastapi.encoders import jsonable_encoder
 
 from datetime import UTC, datetime, time
 from typing import Any
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.schemas.responses import schedule
 from sqlalchemy import delete, select
 
 from app.api.errors import NotFoundError, UnprocessableEntityError
@@ -414,7 +416,7 @@ class ScheduleService:
             actor_user_id=actor_user_id,
             action=AuditAction.UPDATE,
             schedule=schedule,
-            metadata={
+            metadata=jsonable_encoder({
                 **update_data,
                 **(
                     {"work_item_ids": [str(item_id) for item_id in work_item_ids]}
@@ -426,10 +428,10 @@ class ScheduleService:
                     if worker_ids is not None
                     else {}
                 ),
-            },
+            }
+        ),
         )
         return schedule
-
     async def set_schedule_status(
         self,
         *,
